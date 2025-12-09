@@ -2,151 +2,153 @@ import requests
 import json
 
 
-# Загружает файл на Яндекс.Диск
-def upload_file(token, file_data, file_path, content_type='image/jpeg'):
-    auth_header = {'Authorization': f'OAuth {token}'}
+def get_cat_image(text):
+    """Получает картинку котика с текстом"""
+    url = f'https://cataas.com/cat/says/{text}'
+    response = requests.get(url)
 
-    # Получаем ссылку для загрузки
-    params = {'path': file_path, 'overwrite': 'true'}
-    link_response = requests.get(
-        'https://cloud-api.yandex.net/v1/disk/resources/upload',
-        headers=auth_header,
-        params=params
-    )
-
-    if link_response.status_code != 200:
-        print(f"Ошибка получения ссылки: {link_response.status_code}")
-        return False
-
-    upload_url = link_response.json()['href']
-
-    # Отправляем файл
-    upload_headers = {'Content-Type': content_type}
-    upload_result = requests.put(upload_url, data=file_data, headers=upload_headers)
-
-    return upload_result.status_code == 201
+    if response.status_code == 200:
+        return response.content
+    else:
+        print(f"Ошибка загрузки картинки: {response.status_code}")
+        return None
 
 
-# Проверяет токен Яндекс.Диска
-def check_token(token):
+def validate_yandex_token(token):
+    """Проверяет валидность токена Яндекс.Диска"""
     try:
-        auth_header = {'Authorization': f'OAuth {token}'}
-        response = requests.get('https://cloud-api.yandex.net/v1/disk', headers=auth_header, timeout=5)
+        headers = {'Authorization': f'OAuth {token}'}
+        response = requests.get('https://cloud-api.yandex.net/v1/disk',
+                                headers=headers, timeout=5)
         return response.status_code == 200
     except:
         return False
 
 
-# Создает папку на Яндекс.Диске
-def create_folder(token, folder_name):
-    auth_header = {'Authorization': f'OAuth {token}'}
+def create_yandex_folder(token, folder_name):
+    """Создает папку на Яндекс.Диске"""
+    headers = {'Authorization': f'OAuth {token}'}
     params = {'path': folder_name}
-    response = requests.put('https://cloud-api.yandex.net/v1/disk/resources', headers=auth_header, params=params)
+
+    response = requests.put('https://cloud-api.yandex.net/v1/disk/resources',
+                            headers=headers, params=params)
+
     return response.status_code in [201, 409]
 
 
-# Подготавливает текст для имени файла
-def prepare_filename(text):
-    result = ""
-    for char in text:
-        if char.isalnum() or char in ' -_':
-            result += char
-        else:
-            result += '_'
-    return result.replace(' ', '_').strip('_')
+def prepare_safe_filename(text):
+    """Создает безопасное имя файла из текста"""
+    safe_text = text.replace(' ', '_')
+    for char in ['/', '\\', ':', '*', '?', '"', '<', '>', '|']:
+        safe_text = safe_text.replace(char, '_')
+    return safe_text
+
+
+def upload_to_yandex(token, data, path, content_type='image/jpeg'):
+    """Загружает файл на Яндекс.Диск"""
+    headers = {'Authorization': f'OAuth {token}'}
+
+    # Получаем ссылку для загрузки
+    params = {'path': path, 'overwrite': 'true'}
+    response = requests.get('https://cloud-api.yandex.net/v1/disk/resources/upload',
+                            headers=headers, params=params)
+
+    if response.status_code != 200:
+        return False
+
+    upload_url = response.json()['href']
+
+    # Загружаем файл
+    upload_headers = {'Content-Type': content_type}
+    upload_response = requests.put(upload_url, data=data, headers=upload_headers)
+
+    return upload_response.status_code == 201
+
+
+def create_info_json(text, filename, size, folder):
+    """Создает JSON с информацией о файле"""
+    info = {
+        'text': text,
+        'filename': filename,
+        'size_bytes': size,
+        'folder': folder
+    }
+    return json.dumps(info, ensure_ascii=False).encode('utf-8')
+
+
+def process_cat_upload(text, token):
+    """Основная функция обработки загрузки картинки"""
+    # Получаем картинку
+    image_data = get_cat_image(text)
+    if image_data is None:
+        return False
+
+    image_size = len(image_data)
+    print(f"Картинка получена, размер: {image_size} байт")
+
+    # Создаем папку
+    folder_name = "PD-140"
+    if not create_yandex_folder(token, folder_name):
+        print("Ошибка создания папки")
+        return False
+
+    # Готовим имена файлов
+    safe_text = prepare_safe_filename(text)
+    image_filename = f"{safe_text}.jpg"
+    json_filename = f"{safe_text}_info.json"
+
+    # Загружаем картинку
+    image_path = f"{folder_name}/{image_filename}"
+    print(f"Загружаю картинку: {image_filename}")
+
+    if not upload_to_yandex(token, image_data, image_path):
+        print("Ошибка загрузки картинки")
+        return False
+
+    # Создаем и загружаем JSON
+    json_data = create_info_json(text, image_filename, image_size, folder_name)
+    json_path = f"{folder_name}/{json_filename}"
+    print(f"Загружаю информацию: {json_filename}")
+
+    if not upload_to_yandex(token, json_data, json_path, 'application/json'):
+        print("Ошибка загрузки информации")
+        return False
+
+    return True
 
 
 def main():
+    """Главная функция программы"""
     print("Загрузчик картинок с котиками на Яндекс.Диск")
     print("=" * 50)
 
-    # Запрашиваем текст для картинки
-    user_text = input("\nТекст для картинки: ").strip()
-    if not user_text:
+    # Ввод текста
+    text = input("\nТекст для картинки: ").strip()
+    if not text:
         print("Текст не может быть пустым")
         return
 
-    # Получаем картинку
-    print("\nПолучаю картинку...")
-    image_url = f'https://cataas.com/cat/says/{user_text}'
-    image_response = requests.get(image_url)
-
-    if image_response.status_code != 200:
-        print("Ошибка загрузки картинки")
-        return
-
-    image_size = len(image_response.content)
-    print(f"Размер картинки: {image_size} байт")
-
-    # Запрашиваем токен Яндекс.Диска
-    print("\n" + "-" * 50)
+    # Ввод токена
     token = input("Токен Яндекс.Диска: ").strip()
     if not token:
         print("Требуется токен")
         return
 
-    # Проверяем токен
-    print("\nПроверка токена...")
-    if not check_token(token):
+    # Проверка токена
+    if not validate_yandex_token(token):
         print("Неверный токен")
         print("Получить токен: https://yandex.ru/dev/disk/poligon/")
         return
-    print("Токен рабочий")
 
-    # Создаем папку с фиксированным названием
-    folder_name = "PD-140"
-    print(f"\nСоздаю папку '{folder_name}'...")
-    if not create_folder(token, folder_name):
-        print("Ошибка создания папки")
-        return
+    # Обработка загрузки
+    success = process_cat_upload(text, token)
 
-    # Готовим имена файлов
-    clean_text = prepare_filename(user_text)
-    image_name = f"{clean_text}.jpg"
-    info_name = f"{clean_text}_info.json"
-
-    print(f"\nКартинка: {image_name}")
-    print(f"Информация: {info_name}")
-
-    # Загружаем картинку
-    print("\nЗагрузка картинки...")
-    image_path = f"{folder_name}/{image_name}"
-    image_success = upload_file(token, image_response.content, image_path)
-
-    # Загружаем информацию
-    if image_success:
-        file_info = {
-            'text': user_text,
-            'image_file': image_name,
-            'file_size': image_size,
-            'folder': folder_name
-        }
-
-        json_data = json.dumps(file_info, ensure_ascii=False).encode('utf-8')
-        info_path = f"{folder_name}/{info_name}"
-
-        print("Загрузка информации...")
-        info_success = upload_file(token, json_data, info_path, 'application/json')
-    else:
-        info_success = False
-
-    # Результат
+    # Вывод результата
     print("\n" + "=" * 50)
-    print("Результат:")
-    print("-" * 50)
-
-    if image_success and info_success:
-        print("Файлы загружены")
-        print(f"Папка: {folder_name}/")
-        print(f"Картинка: {image_name}")
-        print(f"Информация: {info_name}")
-    elif image_success:
-        print("Загружена только картинка")
-    elif info_success:
-        print("Загружена только информация")
+    if success:
+        print("✅ Загрузка завершена успешно")
     else:
-        print("Файлы не загружены")
-
+        print("❌ Ошибка при загрузке")
     print("=" * 50)
 
 
@@ -154,8 +156,6 @@ if __name__ == "__main__":
     try:
         main()
     except KeyboardInterrupt:
-        print("\nПрервано")
-    except requests.exceptions.ConnectionError:
-        print("\nНет подключения")
+        print("\nПрервано пользователем")
     except Exception as e:
         print(f"\nОшибка: {e}")
